@@ -2,7 +2,8 @@
 
 import Image from "next/image";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import logoImage from "./assets/logo.png";
+import type { MouseEvent as ReactMouseEvent } from "react";
+import logoImage from "./assets/logo.webp";
 
 const SHEET_ID = "1Uyho2Vk0j45oAPiYu0GLCMHn7be3E7h92-bREAS443s";
 const SHEET_NAME = "ROOC Auction Roulette";
@@ -467,24 +468,26 @@ function extractTableData(table) {
 }
 
 function createJsonpLoader() {
-  let activeScript = null;
+  let activeScript: HTMLScriptElement | null = null;
 
-  return function loadJsonp({ gid, callbackName, onResponse, onError }) {
+  return function loadJsonp({ gid, callbackName, onResponse, onError }: any) {
+    const windowWithCallbacks = window as Record<string, any>;
+
     if (activeScript) {
       activeScript.remove();
       activeScript = null;
     }
 
-    window[callbackName] = (response) => {
+    windowWithCallbacks[callbackName] = (response: any) => {
       onResponse(response);
       if (activeScript) {
         activeScript.remove();
         activeScript = null;
       }
       try {
-        delete window[callbackName];
+        delete windowWithCallbacks[callbackName];
       } catch {
-        window[callbackName] = undefined;
+        windowWithCallbacks[callbackName] = undefined;
       }
     };
 
@@ -494,9 +497,9 @@ function createJsonpLoader() {
     script.onerror = () => {
       onError?.();
       try {
-        delete window[callbackName];
+        delete windowWithCallbacks[callbackName];
       } catch {
-        window[callbackName] = undefined;
+        windowWithCallbacks[callbackName] = undefined;
       }
       if (activeScript) {
         activeScript.remove();
@@ -513,18 +516,18 @@ function createJsonpLoader() {
         activeScript = null;
       }
       try {
-        delete window[callbackName];
+        delete windowWithCallbacks[callbackName];
       } catch {
-        window[callbackName] = undefined;
+        windowWithCallbacks[callbackName] = undefined;
       }
     };
   };
 }
 
-function SelectField({ options, value, onChange, placeholder, searchPlaceholder, toLabel, toValue, toBadge, disabled }) {
+function SelectField({ options, value, onChange, placeholder, searchPlaceholder, toLabel, toValue, toBadge, disabled }: any) {
   const [search, setSearch] = useState("");
   const [open, setOpen] = useState(false);
-  const wrapRef = useRef(null);
+  const wrapRef = useRef<HTMLDivElement | null>(null);
 
   const filtered = useMemo(() => {
     const query = search.toLowerCase();
@@ -541,8 +544,8 @@ function SelectField({ options, value, onChange, placeholder, searchPlaceholder,
   }, [options, value, toLabel, toValue]);
 
   useEffect(() => {
-    function handleOutside(event) {
-      if (wrapRef.current && !wrapRef.current.contains(event.target)) {
+    function handleOutside(event: MouseEvent) {
+      if (wrapRef.current && !wrapRef.current.contains(event.target as Node)) {
         setOpen(false);
       }
     }
@@ -674,9 +677,9 @@ export default function HomePage() {
   const triggerSheetLoaderRef = useRef(createJsonpLoader());
   const membersLoaderRef = useRef(createJsonpLoader());
   const auctionNamesLoaderRef = useRef(createJsonpLoader());
-  const shuffleIntervalRef = useRef(null);
-  const shuffleTimeoutRef = useRef(null);
-  const copyToastTimeoutRef = useRef(null);
+  const shuffleIntervalRef = useRef<number | null>(null);
+  const shuffleTimeoutRef = useRef<number | null>(null);
+  const copyToastTimeoutRef = useRef<number | null>(null);
 
   const filteredRows = useMemo(() => rows, [rows]);
 
@@ -1916,7 +1919,7 @@ export default function HomePage() {
       )}
       {showInsertModal && (
         <div className="modal-overlay" onClick={handleCloseInsert}>
-          <div className="modal-card" onClick={(event) => event.stopPropagation()}>
+          <div className="modal-card" onClick={(event: ReactMouseEvent<HTMLDivElement>) => event.stopPropagation()}>
             <div className="modal-header">
               <h2 className="modal-title">Insert IGN</h2>
               <button type="button" className="modal-close" onClick={handleCloseInsert} aria-label="Close" disabled={isSubmitting}>✕</button>
@@ -1990,7 +1993,7 @@ export default function HomePage() {
 
       {showChangeModal && (
         <div className="modal-overlay" onClick={handleCloseChange}>
-          <div className="modal-card" onClick={(event) => event.stopPropagation()}>
+          <div className="modal-card" onClick={(event: ReactMouseEvent<HTMLDivElement>) => event.stopPropagation()}>
             <div className="modal-header">
               <h2 className="modal-title">Change IGN/Job</h2>
               <button type="button" className="modal-close" onClick={handleCloseChange} aria-label="Close" disabled={isChanging}>✕</button>
@@ -2105,7 +2108,7 @@ export default function HomePage() {
 
       {showRandomizerModal && (
         <div className="modal-overlay" onClick={handleCloseRandomizer}>
-          <div className="modal-card modal-card--randomizer" onClick={(event) => event.stopPropagation()}>
+          <div className="modal-card modal-card--randomizer" onClick={(event: ReactMouseEvent<HTMLDivElement>) => event.stopPropagation()}>
             <div className="modal-header">
               <h2 className="modal-title">Generate Guild League Rewards</h2>
               <button type="button" className="modal-close" onClick={handleCloseRandomizer} aria-label="Close" disabled={isRandomizing}>✕</button>
@@ -2345,7 +2348,7 @@ export default function HomePage() {
 
       {showClearModal && (
         <div className="modal-overlay" onClick={handleCloseClearModal}>
-          <div className="modal-card" onClick={(event) => event.stopPropagation()}>
+          <div className="modal-card" onClick={(event: ReactMouseEvent<HTMLDivElement>) => event.stopPropagation()}>
             <div className="modal-header">
               <h2 className="modal-title">Clear Auction Data</h2>
               <button type="button" className="modal-close" onClick={handleCloseClearModal} aria-label="Close" disabled={isClearing}>✕</button>
@@ -2408,7 +2411,7 @@ export default function HomePage() {
 
       {showClaimModal && (
         <div className="modal-overlay" onClick={handleCloseClaimModal}>
-          <div className="modal-card" onClick={(event) => event.stopPropagation()}>
+          <div className="modal-card" onClick={(event: ReactMouseEvent<HTMLDivElement>) => event.stopPropagation()}>
             <div className="modal-header">
               <h2 className="modal-title">Claim Auction Date</h2>
               <button type="button" className="modal-close" onClick={handleCloseClaimModal} aria-label="Close" disabled={isClaiming}>✕</button>
@@ -2482,7 +2485,7 @@ export default function HomePage() {
 
       {showOverrunModal && (
         <div className="modal-overlay" onClick={handleCloseOverrunModal}>
-          <div className="modal-card" onClick={(event) => event.stopPropagation()}>
+          <div className="modal-card" onClick={(event: ReactMouseEvent<HTMLDivElement>) => event.stopPropagation()}>
             <div className="modal-header">
               <h2 className="modal-title">Generate Overrun Rewards</h2>
               <button type="button" className="modal-close" onClick={handleCloseOverrunModal} aria-label="Close" disabled={isGeneratingOverrun}>✕</button>
@@ -2689,7 +2692,7 @@ export default function HomePage() {
             <span className="eyebrow">Live Auction Viewer</span>
             <h1>ROOC Auction</h1>
             <p>
-              Outlast Guild Auction Manager is a tool designed to manage auction bids and help prevent internal outbidding within the guild.
+              RoadKill Guild Auction Manager is a tool designed to manage auction bids and help prevent internal outbidding within the guild.
 </p>
             <p>
 Guild members can submit their IGN for specific auction rewards, and the system will randomize the list to ensure fair distribution among participants.
@@ -2698,9 +2701,9 @@ Guild members can submit their IGN for specific auction rewards, and the system 
           <div className="hero-logo">
             <Image
               src={logoImage}
-              alt="Outlast logo"
-              width={400}
-              height={400}
+              alt="RoadKill logo"
+              width={250}
+              height={250}
               priority
             />
           </div>
