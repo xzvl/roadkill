@@ -13,10 +13,13 @@
  */
 
 var SPREADSHEET_ID = "1Uyho2Vk0j45oAPiYu0GLCMHn7be3E7h92-bREAS443s";
+var ATTENDANCE_SPREADSHEET_ID = "1Gm6IVl6aao_Lg_WM6Ae8Slb25MTUdkX3p5YmPrulOQM";
 var AUCTION_SHEET_NAME = "ROOC Auction Roulette";
+var ATTENDANCE_SHEET_NAME = "ATTENDANCE";
 var MEMBERS_SHEET_NAME = "ROOC Members Data";
 var TRIGGER_SHEET_NAME = "ROOC Auction Randomizer Trigger";
 var AUCTION_DATA_SHEET_NAME = "ROOC Auction Data";
+var NO_REWARDS_YET_SHEET_NAME = "No Rewards Yet";
 
 var PER_PLAYER_DEFAULTS_GS = {
   "LND": 3,
@@ -77,8 +80,10 @@ function doGet(e) {
       result = handleGenerateOverrunRewards(e.parameter);
     } else if (action === "claimAuctionDate") {
       result = handleClaimAuctionDate(e.parameter);
+    } else if (action === "updateAuctionIgn") {
+      result = handleUpdateAuctionIgn(e.parameter);
     } else {
-      result = { error: "Invalid action. Use action=insertIgn, action=changeIgnJob, action=randomize, action=clearAuctionData, action=generateOverrunRewards, or action=claimAuctionDate." };
+      result = { error: "Invalid action. Use action=insertIgn, action=changeIgnJob, action=randomize, action=clearAuctionData, action=generateOverrunRewards, action=claimAuctionDate, or action=updateAuctionIgn." };
     }
   } catch (err) {
     result = { error: err.message || String(err) };
@@ -170,9 +175,110 @@ function handleClaimAuctionDate(params) {
   };
 }
 
+function normalizeAuctionTabNameForMatch(tabName) {
+  var normalized = String(tabName || "").toLowerCase().replace(/\s+/g, "");
+  if (normalized.indexOf("leagueprize") !== -1) {
+    return "leagueprize";
+  }
+
+  if (normalized.indexOf("overrun") !== -1) {
+    return "emperiumoverrun";
+  }
+
+  return "guildleague";
+}
+
+function handleUpdateAuctionIgn(params) {
+  var auctionDate = normalizeAuctionDateValue(String(params.auctionDate || "").trim());
+  var tabName = normalizeAuctionTabNameForMatch(params.tabName);
+  var rewardType = String(params.rewardType || "").trim().toLowerCase();
+  var currentIgn = String(params.currentIgn || "").trim();
+  var newIgn = String(params.newIgn || "").trim();
+  var pages = String(params.pages || "").trim();
+
+  if (!auctionDate || !tabName || !rewardType || !currentIgn || !newIgn) {
+    return { error: "Missing auctionDate, tabName, rewardType, currentIgn, or newIgn parameter." };
+  }
+
+  if (currentIgn.toLowerCase() === newIgn.toLowerCase()) {
+    return { success: true, rowsUpdated: 0 };
+  }
+
+  var ss = SpreadsheetApp.openById(SPREADSHEET_ID);
+  var dataSheet = ss.getSheetByName(AUCTION_DATA_SHEET_NAME);
+  if (!dataSheet) {
+    return { error: "Sheet \"" + AUCTION_DATA_SHEET_NAME + "\" not found." };
+  }
+
+  var lastRow = dataSheet.getLastRow();
+  if (lastRow < 2) {
+    return { error: "No auction data rows found." };
+  }
+
+  var values = dataSheet.getRange(2, 1, lastRow - 1, 6).getValues();
+  var targetRows = [];
+  var normalizedCurrentIgn = currentIgn.toLowerCase();
+
+  for (var i = 0; i < values.length; i++) {
+    var row = values[i] || [];
+    var rowIgn = String(row[0] || "").trim();
+    if (!rowIgn || rowIgn.toLowerCase() !== normalizedCurrentIgn) {
+      continue;
+    }
+
+    var rowMeta = getAuctionDataRowMeta(row);
+    if (!rowMeta.date || rowMeta.date !== auctionDate) {
+      continue;
+    }
+
+    var rowTab = normalizeAuctionTabNameForMatch(rowMeta.tab);
+    if (rowTab !== tabName) {
+      continue;
+    }
+
+    var rowReward = String(rowMeta.reward || "").trim().toLowerCase();
+    if (rewardType === "feather") {
+      if (rowReward !== "feather") {
+        continue;
+      }
+      targetRows.push(i + 2);
+      continue;
+    }
+
+    if (rewardType === "card") {
+      var isCardReward = rowReward === "card" || rowReward === "card fragment";
+      if (!isCardReward) {
+        continue;
+      }
+
+      if (pages && String(rowMeta.pages || "").trim() !== pages) {
+        continue;
+      }
+
+      targetRows.push(i + 2);
+    }
+  }
+
+  if (targetRows.length === 0) {
+    return { error: "No matching auction data row found to update." };
+  }
+
+  for (var r = 0; r < targetRows.length; r++) {
+    dataSheet.getRange(targetRows[r], 1).setValue(newIgn);
+  }
+
+  SpreadsheetApp.flush();
+  return {
+    success: true,
+    rowsUpdated: targetRows.length,
+    rowNumbers: targetRows,
+  };
+}
+
 function handleGenerateOverrunRewards(params) {
   var triggerIgn = (params.triggerIgn || "").trim();
   var gameId = (params.gameId || "").trim();
+  var teamGroup = String(params.teamGroup || "").trim().toLowerCase();
   var groupRanking = String(params.groupRanking || "").trim().toLowerCase();
   var guildRanking = String(params.guildRanking || "").trim();
   var perPlayerLND = Math.max(1, Number(params.perPlayerLND || PER_PLAYER_DEFAULTS_GS["LND"] || 1));
@@ -182,8 +288,8 @@ function handleGenerateOverrunRewards(params) {
   var officerCardQuantityRequested = Math.max(0, Number(params.officerCardQuantity || 0));
   var officerCardRecipients = parseOfficerCardRecipients(params.officerCardRecipients);
 
-  if (!triggerIgn || !gameId || !groupRanking || !guildRanking) {
-    return { error: "Missing triggerIgn, gameId, groupRanking, or guildRanking parameter." };
+  if (!triggerIgn || !gameId || !teamGroup || !groupRanking || !guildRanking) {
+    return { error: "Missing triggerIgn, gameId, teamGroup, groupRanking, or guildRanking parameter." };
   }
 
   var rankRewards = getOverrunRankRewards(groupRanking, guildRanking);
@@ -192,20 +298,26 @@ function handleGenerateOverrunRewards(params) {
   }
 
   var ss = SpreadsheetApp.openById(SPREADSHEET_ID);
+  var attendanceSs = SpreadsheetApp.openById(ATTENDANCE_SPREADSHEET_ID);
   var membersSheet = ss.getSheetByName(MEMBERS_SHEET_NAME);
-  var auctionSheet = ss.getSheetByName(AUCTION_SHEET_NAME);
+  var attendanceSheet = attendanceSs.getSheetByName(ATTENDANCE_SHEET_NAME);
   var dataSheet = ss.getSheetByName(AUCTION_DATA_SHEET_NAME);
+  var noRewardsYetSheet = ss.getSheetByName(NO_REWARDS_YET_SHEET_NAME);
 
   if (!membersSheet) {
     return { error: "Sheet \"" + MEMBERS_SHEET_NAME + "\" not found." };
   }
 
-  if (!auctionSheet) {
-    return { error: "Sheet \"" + AUCTION_SHEET_NAME + "\" not found." };
+  if (!attendanceSheet) {
+    return { error: "Sheet \"" + ATTENDANCE_SHEET_NAME + "\" not found." };
   }
 
   if (!dataSheet) {
     return { error: "Sheet \"" + AUCTION_DATA_SHEET_NAME + "\" not found." };
+  }
+
+  if (!noRewardsYetSheet) {
+    return { error: "Sheet \"" + NO_REWARDS_YET_SHEET_NAME + "\" not found." };
   }
 
   var randomizerAuth = validateRandomizerAuth(membersSheet, triggerIgn, gameId);
@@ -213,19 +325,23 @@ function handleGenerateOverrunRewards(params) {
     return { error: randomizerAuth.error };
   }
 
-  var weekDates = getWeekDates();
+  var groupPlayers = uniqueStrings(getAttendancePlayersByGroup(attendanceSheet, teamGroup));
+  if (groupPlayers.length === 0) {
+    return { error: "No players found in selected Team Group." };
+  }
+  fisherYatesShuffle(groupPlayers);
+
   var sundayDate = getCurrentWeekSundayDate();
 
-  var overrunPlayerState = getOverrunPlayerStateByReward(auctionSheet, dataSheet, weekDates);
-  var overrunCycleOffsets = getOverrunCycleStartIndexes(overrunPlayerState, dataSheet, weekDates);
-  var cardPlayers = ((overrunPlayerState.playersByReward || {})["Card Fragment"] || []).length;
+  var totalLndRewards = Number(rankRewards["LND"] || 0);
+  var totalTnsRewards = Number(rankRewards["TNS"] || 0);
   var totalCardRewards = Number(rankRewards["Card Fragment"] || 0);
   var featherWinnerCount = Math.min(
-    Math.floor(Number(rankRewards["LND"] || 0) / perPlayerLND),
-    Math.floor(Number(rankRewards["TNS"] || 0) / perPlayerTNS)
+    Math.floor(totalLndRewards / perPlayerLND),
+    Math.floor(totalTnsRewards / perPlayerTNS)
   );
   var totalCardWinnerCount = Math.floor(totalCardRewards / perPlayerCard);
-  var succeedingCardRewards = Math.max(totalCardWinnerCount - cardPlayers, 0);
+  var succeedingCardRewards = totalCardWinnerCount;
   var officerCardQuantity = 0;
   if (officerCardBenefit && officerCardQuantityRequested > 0 && officerCardRecipients.length > 0) {
     officerCardQuantity = Math.min(officerCardQuantityRequested, succeedingCardRewards, officerCardRecipients.length);
@@ -243,14 +359,19 @@ function handleGenerateOverrunRewards(params) {
   };
 
   var rewardsForDistribution = {
-    "LND": Number(rankRewards["LND"] || 0),
-    "TNS": Number(rankRewards["TNS"] || 0),
+    "LND": totalLndRewards,
+    "TNS": totalTnsRewards,
     "Card Fragment": Math.max(0, totalCardRewards - (officerCardQuantity * perPlayerCounts["Card Fragment"])),
   };
 
-  var distribution = buildOverrunDistribution(overrunPlayerState, rewardsForDistribution, winnerCounts, perPlayerCounts, overrunCycleOffsets);
-
   var sundayRows = [];
+
+  function pickGroupWinner(index) {
+    if (groupPlayers.length === 0) {
+      return "";
+    }
+    return String(groupPlayers[index % groupPlayers.length] || "").trim();
+  }
 
   // Build combined Feather rows (LND + TNS per IGN) for Emperium Overrun
   var featherPartsByIgn = {};
@@ -258,26 +379,23 @@ function handleGenerateOverrunRewards(params) {
   var featherRewards = ["LND", "TNS"];
   var featherSlotsByReward = {
     "LND": 1,
-    "TNS": Number(rankRewards["LND"] || 0) + 1,
+    "TNS": totalLndRewards + 1,
   };
   for (var r = 0; r < featherRewards.length; r++) {
     var rewardKey = featherRewards[r];
-    var allocations = distribution.allocationsByReward[rewardKey] || [];
-
-    for (var i = 0; i < allocations.length; i++) {
-      var allocation = allocations[i];
-      if (allocation.quantity <= 0) {
+    for (var i = 0; i < featherWinnerCount; i++) {
+      var winnerIgn = pickGroupWinner(i);
+      if (!winnerIgn) {
         continue;
       }
-
       var startSlot = featherSlotsByReward[rewardKey];
-      var endSlot = featherSlotsByReward[rewardKey] + (allocation.quantity * perPlayerCounts[rewardKey]) - 1;
+      var endSlot = featherSlotsByReward[rewardKey] + perPlayerCounts[rewardKey] - 1;
       var pageLabel = computePageString(startSlot, endSlot);
       featherSlotsByReward[rewardKey] = endSlot + 1;
 
-      var ignKey = allocation.ign.toLowerCase();
+      var ignKey = winnerIgn.toLowerCase();
       if (!featherPartsByIgn[ignKey]) {
-        featherPartsByIgn[ignKey] = { ign: allocation.ign, lnd: [], tns: [] };
+        featherPartsByIgn[ignKey] = { ign: winnerIgn, lnd: [], tns: [] };
         featherOrder.push(ignKey);
       }
       if (rewardKey === "LND") {
@@ -308,17 +426,16 @@ function handleGenerateOverrunRewards(params) {
     }
   }
 
-  var cardAllocations = distribution.allocationsByReward["Card Fragment"] || [];
   var cardSlot = 1;
-  for (var c = 0; c < cardAllocations.length; c++) {
-    var cardAllocation = cardAllocations[c];
-    if (cardAllocation.quantity <= 0) {
+  for (var c = 0; c < winnerCounts["Card Fragment"]; c++) {
+    var cardWinnerIgn = pickGroupWinner(c);
+    if (!cardWinnerIgn) {
       continue;
     }
 
     var cardStartSlot = cardSlot;
-    var cardEndSlot = cardSlot + (cardAllocation.quantity * perPlayerCounts["Card Fragment"]) - 1;
-    sundayRows.push([cardAllocation.ign, "Card", "Emperium Overrun", "Unclaim", computePageString(cardStartSlot, cardEndSlot), sundayDate]);
+    var cardEndSlot = cardSlot + perPlayerCounts["Card Fragment"] - 1;
+    sundayRows.push([cardWinnerIgn, "Card", "Emperium Overrun", "Unclaim", computePageString(cardStartSlot, cardEndSlot), sundayDate]);
     cardSlot = cardEndSlot + 1;
   }
 
@@ -333,8 +450,8 @@ function handleGenerateOverrunRewards(params) {
   }
 
   var freeForAllCounter = 1;
-  var freeForAllLndLeftover = Number(distribution.leftoverByReward["LND"] || 0);
-  var freeForAllTnsLeftover = Number(distribution.leftoverByReward["TNS"] || 0);
+  var freeForAllLndLeftover = Math.max(totalLndRewards - (featherWinnerCount * perPlayerCounts["LND"]), 0);
+  var freeForAllTnsLeftover = Math.max(totalTnsRewards - (featherWinnerCount * perPlayerCounts["TNS"]), 0);
   while (freeForAllLndLeftover > 0 || freeForAllTnsLeftover > 0) {
     var freeForAllFeatherParts = [];
 
@@ -367,7 +484,8 @@ function handleGenerateOverrunRewards(params) {
     }
   }
 
-  var freeForAllCardLeftover = Number(distribution.leftoverByReward["Card Fragment"] || 0);
+  var regularCardRewards = winnerCounts["Card Fragment"] * perPlayerCounts["Card Fragment"];
+  var freeForAllCardLeftover = Math.max(rewardsForDistribution["Card Fragment"] - regularCardRewards, 0);
   while (freeForAllCardLeftover > 0) {
     var cardChunk = Math.min(perPlayerCounts["Card Fragment"], freeForAllCardLeftover);
     sundayRows.push(["To be announce - " + freeForAllCounter, "Card", "Emperium Overrun", "Unclaim", computePageString(cardSlot, cardSlot + cardChunk - 1), sundayDate]);
@@ -381,10 +499,36 @@ function handleGenerateOverrunRewards(params) {
     dataSheet.getRange(insertStart, 1, sundayRows.length, 6).setValues(sundayRows);
   }
 
+  var overrunRandomized = {
+    "LND": [],
+    "TNS": [],
+    "Card Fragment": [],
+  };
+
+  for (var fw = 0; fw < featherWinnerCount; fw++) {
+    var featherWinnerIgn = pickGroupWinner(fw);
+    if (!featherWinnerIgn) {
+      continue;
+    }
+    overrunRandomized["LND"].push(featherWinnerIgn);
+    overrunRandomized["TNS"].push(featherWinnerIgn);
+  }
+
+  for (var cw = 0; cw < winnerCounts["Card Fragment"]; cw++) {
+    var cardWinnerIgn = pickGroupWinner(cw);
+    if (!cardWinnerIgn) {
+      continue;
+    }
+    overrunRandomized["Card Fragment"].push(cardWinnerIgn);
+  }
+
+  saveNoRewardsYetByGroup(noRewardsYetSheet, attendanceSheet, teamGroup, overrunRandomized, sundayDate);
+
   SpreadsheetApp.flush();
 
   return {
     success: true,
+    teamGroup: teamGroup,
     groupRanking: groupRanking,
     guildRanking: guildRanking,
     sundayDate: sundayDate,
@@ -393,7 +537,11 @@ function handleGenerateOverrunRewards(params) {
     officerCardBenefit: officerCardBenefit,
     officerCardGranted: officerCardQuantity,
     officerCardRecipients: officerCardRecipients.slice(0, officerCardQuantity),
-    distribution: distribution,
+    distribution: {
+      playersShuffled: groupPlayers,
+      winnerCounts: winnerCounts,
+      rewardsForDistribution: rewardsForDistribution,
+    },
   };
 }
 
@@ -535,6 +683,7 @@ function handleClearAuctionData(params) {
   var membersSheet = ss.getSheetByName(MEMBERS_SHEET_NAME);
   var dataSheet = ss.getSheetByName(AUCTION_DATA_SHEET_NAME);
   var auctionSheet = ss.getSheetByName(AUCTION_SHEET_NAME);
+  var noRewardsYetSheet = ss.getSheetByName(NO_REWARDS_YET_SHEET_NAME);
 
   if (!membersSheet) {
     return { error: "Sheet \"" + MEMBERS_SHEET_NAME + "\" not found." };
@@ -548,6 +697,10 @@ function handleClearAuctionData(params) {
     return { error: "Sheet \"" + AUCTION_SHEET_NAME + "\" not found." };
   }
 
+  if (!noRewardsYetSheet) {
+    return { error: "Sheet \"" + NO_REWARDS_YET_SHEET_NAME + "\" not found." };
+  }
+
   var randomizerAuth = validateRandomizerAuth(membersSheet, triggerIgn, gameId);
   if (!randomizerAuth.success) {
     return { error: randomizerAuth.error };
@@ -555,6 +708,7 @@ function handleClearAuctionData(params) {
 
   clearSheetDataFromRow(dataSheet, 2);
   clearSheetDataFromRow(auctionSheet, 2);
+  clearSheetDataFromRow(noRewardsYetSheet, 2);
   SpreadsheetApp.flush();
 
   return {
@@ -783,6 +937,7 @@ function findMemberRowByIgn(membersSheet, ign) {
 function handleRandomize(params) {
   var triggerIgn   = (params.triggerIgn   || "").trim();
   var gameId       = (params.gameId       || "").trim();
+  var teamGroup    = String(params.teamGroup || "").trim().toLowerCase();
   var selectedDay  = String(params.day || "").trim().toLowerCase();
   var guildLeagueResult = String(params.guildLeagueResult || "").trim().toLowerCase();
   var pointDifference = Math.max(0, Number(params.pointDifference || 0));
@@ -796,8 +951,8 @@ function handleRandomize(params) {
   var perPlayerTNS    = Math.max(1, Number(params.perPlayerTNS    || PER_PLAYER_DEFAULTS_GS["TNS"]));
   var perPlayerCard   = Math.max(1, Number(params.perPlayerCard   || PER_PLAYER_DEFAULTS_GS["Card Fragment"]));
 
-  if (!triggerIgn || !gameId) {
-    return { error: "Missing triggerIgn or gameId parameter." };
+  if (!triggerIgn || !gameId || !teamGroup) {
+    return { error: "Missing triggerIgn, gameId, or teamGroup parameter." };
   }
 
   if (isNaN(timerSeconds) || timerSeconds <= 0) {
@@ -812,20 +967,26 @@ function handleRandomize(params) {
   var leaguePrizeConfig = getLeaguePrizeConfig(guildLeagueResult, pointDifference, legacyIncludeLeaguePrize);
 
   var ss           = SpreadsheetApp.openById(SPREADSHEET_ID);
+  var attendanceSs = SpreadsheetApp.openById(ATTENDANCE_SPREADSHEET_ID);
   var membersSheet = ss.getSheetByName(MEMBERS_SHEET_NAME);
-  var auctionSheet = ss.getSheetByName(AUCTION_SHEET_NAME);
+  var attendanceSheet = attendanceSs.getSheetByName(ATTENDANCE_SHEET_NAME);
   var triggerSheet = ss.getSheetByName(TRIGGER_SHEET_NAME);
+  var noRewardsYetSheet = ss.getSheetByName(NO_REWARDS_YET_SHEET_NAME);
 
   if (!membersSheet) {
     return { error: "Sheet \"" + MEMBERS_SHEET_NAME + "\" not found." };
   }
 
-  if (!auctionSheet) {
-    return { error: "Sheet \"" + AUCTION_SHEET_NAME + "\" not found." };
+  if (!attendanceSheet) {
+    return { error: "Sheet \"" + ATTENDANCE_SHEET_NAME + "\" not found." };
   }
 
   if (!triggerSheet) {
     return { error: "Sheet \"" + TRIGGER_SHEET_NAME + "\" not found." };
+  }
+
+  if (!noRewardsYetSheet) {
+    return { error: "Sheet \"" + NO_REWARDS_YET_SHEET_NAME + "\" not found." };
   }
 
   var randomizerAuth = validateRandomizerAuth(membersSheet, triggerIgn, gameId);
@@ -833,8 +994,15 @@ function handleRandomize(params) {
     return { error: randomizerAuth.error };
   }
 
-  var shouldShuffle = selectedDay === "tuesday";
-  var randomized = randomizeRewardColumns(auctionSheet, shouldShuffle);
+  var shouldShuffle = true;
+  var leaguePrizeMultiplier = Number((leaguePrizeConfig && leaguePrizeConfig.multiplier) || 0);
+  var leaguePrizeEnabled = !!(leaguePrizeConfig && leaguePrizeConfig.enabled && leaguePrizeMultiplier > 0);
+  var baseFeatherWinners = Math.max(winnerPerGLLND, winnerPerGLTNS);
+  var leaguePrizeFeatherWinners = leaguePrizeEnabled ? Math.ceil(baseFeatherWinners * leaguePrizeMultiplier) : 0;
+  var totalFeatherWinners = baseFeatherWinners + leaguePrizeFeatherWinners;
+  var leaguePrizeCardWinners = leaguePrizeEnabled ? Math.ceil(winnerPerGLCard * leaguePrizeMultiplier) : 0;
+  var totalCardWinners = winnerPerGLCard + leaguePrizeCardWinners;
+  var randomized = buildGuildLeagueRandomizedColumns(attendanceSheet, teamGroup, shouldShuffle, totalFeatherWinners, totalCardWinners);
 
   // Required log format: IGN trigger, Auction Date blank, Trigger Date and Time = now
   triggerSheet.appendRow([
@@ -843,11 +1011,12 @@ function handleRandomize(params) {
     new Date(),
   ]);
 
+  var weekDates = getWeekDates();
+  var auctionDate = selectedDay === "thursday" ? weekDates.thursday : weekDates.tuesday;
+
   // Save winners to ROOC Auction Data sheet
   var dataSheet = ss.getSheetByName(AUCTION_DATA_SHEET_NAME);
   if (dataSheet) {
-    var weekDates = getWeekDates();
-    var auctionDate = selectedDay === "thursday" ? weekDates.thursday : weekDates.tuesday;
     var winnerCounts = {
       "LND": winnerPerGLLND,
       "TNS": winnerPerGLTNS,
@@ -861,6 +1030,8 @@ function handleRandomize(params) {
     saveWinnersToAuctionData(dataSheet, randomized, winnerCounts, perPlayerCounts, auctionDate, leaguePrizeConfig, selectedDay, weekDates);
   }
 
+  saveNoRewardsYetByGroup(noRewardsYetSheet, attendanceSheet, teamGroup, randomized, auctionDate);
+
   SpreadsheetApp.flush();
 
   return {
@@ -868,6 +1039,7 @@ function handleRandomize(params) {
     timerSeconds: timerSeconds,
     guildLeagueResult: guildLeagueResult,
     pointDifference: pointDifference,
+    teamGroup: teamGroup,
     selectedDay: selectedDay,
     shuffled: shouldShuffle,
     leaguePrize: leaguePrizeConfig,
@@ -1148,6 +1320,127 @@ function uniqueStrings(values) {
   }
 
   return result;
+}
+
+function buildGuildLeagueRandomizedColumns(attendanceSheet, teamGroup, shouldShuffle, featherWinnerCount, cardWinnerCount) {
+  var players = getAttendancePlayersByGroup(attendanceSheet, teamGroup);
+  var randomizedPlayers = uniqueStrings(players);
+
+  if (shouldShuffle) {
+    fisherYatesShuffle(randomizedPlayers);
+  }
+
+  var totalCardWinners = Math.min(Math.max(0, Number(cardWinnerCount || 0)), randomizedPlayers.length);
+  var cardPlayers = randomizedPlayers.slice(0, totalCardWinners);
+  var remainingPlayers = randomizedPlayers.slice(totalCardWinners);
+  var totalFeatherWinners = Math.min(Math.max(0, Number(featherWinnerCount || 0)), remainingPlayers.length);
+  var featherPlayers = remainingPlayers.slice(0, totalFeatherWinners);
+
+  return {
+    "LND": featherPlayers,
+    "TNS": featherPlayers.slice(),
+    "Card Fragment": cardPlayers,
+  };
+}
+
+function getAttendancePlayersByGroup(attendanceSheet, teamGroup) {
+  var columnIndex = getAttendanceGroupColumnIndex(teamGroup);
+  if (columnIndex < 1) {
+    return [];
+  }
+
+  var values = readNonEmptyColumnValues(attendanceSheet, columnIndex, 1);
+  if (values.length === 0) {
+    return [];
+  }
+
+  var headerValue = String(values[0] || "").toLowerCase().replace(/\s+/g, "");
+  if (headerValue === teamGroup) {
+    return values.slice(1);
+  }
+
+  return values;
+}
+
+function getAttendanceGroupColumnIndex(teamGroup) {
+  if (teamGroup === "groupa") {
+    return 1;
+  }
+
+  if (teamGroup === "groupb") {
+    return 2;
+  }
+
+  if (teamGroup === "groupc") {
+    return 3;
+  }
+
+  return -1;
+}
+
+function saveNoRewardsYetByGroup(noRewardsYetSheet, attendanceSheet, teamGroup, randomized, auctionDate) {
+  var allGroupPlayers = uniqueStrings(getAttendancePlayersByGroup(attendanceSheet, teamGroup));
+  var selectedByIgn = {};
+  var rewardKeys = ["LND", "TNS", "Card Fragment"];
+
+  for (var rewardIndex = 0; rewardIndex < rewardKeys.length; rewardIndex++) {
+    var rewardKey = rewardKeys[rewardIndex];
+    var winners = uniqueStrings((randomized && randomized[rewardKey]) || []);
+    for (var winnerIndex = 0; winnerIndex < winners.length; winnerIndex++) {
+      var winnerKey = String(winners[winnerIndex] || "").toLowerCase();
+      if (winnerKey) {
+        selectedByIgn[winnerKey] = true;
+      }
+    }
+  }
+
+  var notSelected = [];
+  for (var playerIndex = 0; playerIndex < allGroupPlayers.length; playerIndex++) {
+    var ign = String(allGroupPlayers[playerIndex] || "").trim();
+    if (!ign) {
+      continue;
+    }
+    if (selectedByIgn[ign.toLowerCase()]) {
+      continue;
+    }
+    notSelected.push(ign);
+  }
+
+  saveNoRewardsYetRows(noRewardsYetSheet, notSelected, auctionDate);
+}
+
+function saveNoRewardsYetRows(sheet, igns, auctionDate) {
+  var normalizedDate = normalizeAuctionDateValue(auctionDate);
+  var retainedRows = [];
+  var lastRow = sheet.getLastRow();
+
+  if (lastRow >= 2) {
+    var existingRows = sheet.getRange(2, 1, lastRow - 1, 2).getValues();
+    for (var index = 0; index < existingRows.length; index++) {
+      var rowIgn = String(existingRows[index][0] || "").trim();
+      var rowDate = normalizeAuctionDateValue(existingRows[index][1]);
+      if (!rowIgn && !rowDate) {
+        continue;
+      }
+      if (rowDate === normalizedDate) {
+        continue;
+      }
+      retainedRows.push([rowIgn, rowDate]);
+    }
+  }
+
+  var nextRows = [];
+  var uniqueIgns = uniqueStrings(igns || []);
+  for (var ignIndex = 0; ignIndex < uniqueIgns.length; ignIndex++) {
+    nextRows.push([uniqueIgns[ignIndex], normalizedDate]);
+  }
+
+  var outputRows = retainedRows.concat(nextRows);
+  clearSheetDataFromRow(sheet, 2);
+
+  if (outputRows.length > 0) {
+    sheet.getRange(2, 1, outputRows.length, 2).setValues(outputRows);
+  }
 }
 
 function getOverrunPlayerStateByReward(auctionSheet, dataSheet, weekDates) {

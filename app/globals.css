@@ -798,6 +798,32 @@ tbody tr:last-child td {
   line-height: 1.45;
 }
 
+.ign-change-btn {
+  margin-left: 6px;
+  border: 1px solid rgba(209, 31, 58, 0.28);
+  background: rgba(209, 31, 58, 0.1);
+  color: #ff9aab;
+  border-radius: 999px;
+  width: 22px;
+  height: 22px;
+  line-height: 20px;
+  text-align: center;
+  cursor: pointer;
+  padding: 0;
+}
+
+.ign-change-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.ign-change-row {
+  display: grid;
+  grid-template-columns: 1fr auto auto;
+  gap: 8px;
+  margin-top: 8px;
+}
+
 .overrun-reward-preview {
   margin-top: -8px;
   padding: 8px 10px;

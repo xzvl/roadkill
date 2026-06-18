@@ -6,14 +6,17 @@ import type { MouseEvent as ReactMouseEvent } from "react";
 import logoImage from "./assets/logo.webp";
 
 const SHEET_ID = "1Uyho2Vk0j45oAPiYu0GLCMHn7be3E7h92-bREAS443s";
+const ATTENDANCE_SHEET_ID = "1Gm6IVl6aao_Lg_WM6Ae8Slb25MTUdkX3p5YmPrulOQM";
+const ATTENDANCE_SHEET_GID = "985636340";
 const SHEET_NAME = "ROOC Auction Roulette";
 const MAIN_SHEET_GID = "946119161";
 const AUCTION_DATA_GID = "1683453103";
+const NO_REWARDS_YET_GID = "1162949419";
 const MEMBERS_SHEET_NAME = "ROOC Members Data";
 const MEMBERS_DATA_GID = "114714217";
 const TRIGGER_SHEET_GID = "1887602829";
 
-const APPS_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbwuAN32PCUIf1IBl_TLro32XGdpN9BBqobrVpxBn6XBMJwZuLeuYuy-_g1Bfugo8cRSKA/exec";
+const APPS_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbzKmb9xZBxUpR9PkR0gl8MavuwC2gZUsCrNof96lUWZZMAjAnpvmS02plteVl1qQcs55w/exec";
 
 const REWARD_OPTIONS = [
   { label: "Light and Dark", value: "LND" },
@@ -62,6 +65,12 @@ const GL_TIER_OPTIONS = [
   { label: "Shinning Stars",value: "Shinning Stars",totals: { LND: 47,  TNS: 85,  "Card Fragment": 2 } },
   { label: "Glorious Moon", value: "Glorious Moon", totals: { LND: 50,  TNS: 90,  "Card Fragment": 2 } },
   { label: "Bright Sun",    value: "Bright Sun",    totals: { LND: 55,  TNS: 100, "Card Fragment": 2 } },
+];
+
+const TEAM_GROUP_OPTIONS = [
+  { label: "Group A", value: "groupA" },
+  { label: "Group B", value: "groupB" },
+  { label: "Group C", value: "groupC" },
 ];
 
 const ADVANCED_OVERRUN_RANK_OPTIONS = [
@@ -135,6 +144,14 @@ function createDefaultOverrunRewardFields() {
     LND: { perPlayer: String(PER_PLAYER_DEFAULTS.LND) },
     TNS: { perPlayer: String(PER_PLAYER_DEFAULTS.TNS) },
     "Card Fragment": { perPlayer: String(PER_PLAYER_DEFAULTS["Card Fragment"]) },
+  };
+}
+
+function createEmptyAttendanceGroups() {
+  return {
+    groupA: [],
+    groupB: [],
+    groupC: [],
   };
 }
 
@@ -467,10 +484,64 @@ function extractTableData(table) {
   };
 }
 
+function uniqueNonEmptyStrings(values) {
+  const result = [];
+  const seen = new Set();
+
+  for (let index = 0; index < values.length; index += 1) {
+    const value = String(values[index] || "").trim();
+    if (!value) {
+      continue;
+    }
+
+    const key = value.toLowerCase();
+    if (seen.has(key)) {
+      continue;
+    }
+
+    seen.add(key);
+    result.push(value);
+  }
+
+  return result;
+}
+
+function extractAttendanceGroups(rawRows) {
+  if (!rawRows || rawRows.length === 0) {
+    return createEmptyAttendanceGroups();
+  }
+
+  const firstRow = rawRows[0] || [];
+  const normalizedHeaders = firstRow.slice(0, 3).map((value) => String(value || "").toLowerCase().replace(/\s+/g, ""));
+  const hasHeaderRow = normalizedHeaders[0] === "groupa" || normalizedHeaders[1] === "groupb" || normalizedHeaders[2] === "groupc";
+  const dataRows = hasHeaderRow ? rawRows.slice(1) : rawRows;
+
+  return {
+    groupA: uniqueNonEmptyStrings(dataRows.map((row) => row[0])),
+    groupB: uniqueNonEmptyStrings(dataRows.map((row) => row[1])),
+    groupC: uniqueNonEmptyStrings(dataRows.map((row) => row[2])),
+  };
+}
+
+function buildGuildLeagueColumnsForGroup(players, featherWinnerCount, cardWinnerCount) {
+  const groupPlayers = uniqueNonEmptyStrings(players);
+  const normalizedCardWinnerCount = Math.min(Math.max(cardWinnerCount, 0), groupPlayers.length);
+  const cardPlayers = groupPlayers.slice(0, normalizedCardWinnerCount);
+  const remainingPlayers = groupPlayers.slice(normalizedCardWinnerCount);
+  const normalizedFeatherWinnerCount = Math.min(Math.max(featherWinnerCount, 0), remainingPlayers.length);
+  const featherPlayers = remainingPlayers.slice(0, normalizedFeatherWinnerCount);
+
+  return {
+    LND: featherPlayers,
+    TNS: featherPlayers,
+    "Card Fragment": cardPlayers,
+  };
+}
+
 function createJsonpLoader() {
   let activeScript: HTMLScriptElement | null = null;
 
-  return function loadJsonp({ gid, callbackName, onResponse, onError }: any) {
+  return function loadJsonp({ gid, callbackName, onResponse, onError, sheetId = SHEET_ID }: any) {
     const windowWithCallbacks = window as Record<string, any>;
 
     if (activeScript) {
@@ -493,7 +564,7 @@ function createJsonpLoader() {
 
     const cacheBuster = Date.now();
     const script = document.createElement("script");
-    script.src = `https://docs.google.com/spreadsheets/d/${SHEET_ID}/gviz/tq?tqx=out:json;responseHandler:${callbackName}&gid=${gid}&cacheBust=${cacheBuster}`;
+    script.src = `https://docs.google.com/spreadsheets/d/${sheetId}/gviz/tq?tqx=out:json;responseHandler:${callbackName}&gid=${gid}&cacheBust=${cacheBuster}`;
     script.onerror = () => {
       onError?.();
       try {
@@ -611,11 +682,13 @@ export default function HomePage() {
   const [rows, setRows] = useState([]);
   const [isError, setIsError] = useState(false);
   const [auctionDataRows, setAuctionDataRows] = useState([]);
+  const [noRewardsYetRows, setNoRewardsYetRows] = useState([]);
   const [lastShuffledAt, setLastShuffledAt] = useState("Shuffled last [-]");
 
   const [showInsertModal, setShowInsertModal] = useState(false);
   const [showChangeModal, setShowChangeModal] = useState(false);
   const [memberOptions, setMemberOptions] = useState([]);
+  const [memberClassByIgn, setMemberClassByIgn] = useState({});
   const [changeMemberOptions, setChangeMemberOptions] = useState([]);
   const [isFetchingMembers, setIsFetchingMembers] = useState(false);
   const [selectedIGN, setSelectedIGN] = useState("");
@@ -636,6 +709,7 @@ export default function HomePage() {
   const [selectedOfficerIGN, setSelectedOfficerIGN] = useState("");
   const [randomizerGameId, setRandomizerGameId] = useState("");
   const [selectedGLDay, setSelectedGLDay] = useState("tuesday");
+  const [selectedTeamGroup, setSelectedTeamGroup] = useState("");
   const [selectedGLTier, setSelectedGLTier] = useState("");
   const [timerInput, setTimerInput] = useState("00:00:05");
   const [guildLeagueResult, setGuildLeagueResult] = useState("");
@@ -645,10 +719,12 @@ export default function HomePage() {
   const [randomizedColumns, setRandomizedColumns] = useState(createEmptyRewardColumns);
   const [displayedColumns, setDisplayedColumns] = useState(createEmptyRewardColumns);
   const [rewardFields, setRewardFields] = useState(createDefaultRewardFields);
+  const [attendanceGroups, setAttendanceGroups] = useState(createEmptyAttendanceGroups);
 
   const [showOverrunModal, setShowOverrunModal] = useState(false);
   const [overrunOfficerIGN, setOverrunOfficerIGN] = useState("");
   const [overrunGameId, setOverrunGameId] = useState("");
+  const [selectedOverrunTeamGroup, setSelectedOverrunTeamGroup] = useState("");
   const [selectedOverrunGroup, setSelectedOverrunGroup] = useState("");
   const [selectedOverrunRank, setSelectedOverrunRank] = useState("");
   const [overrunRewardFields, setOverrunRewardFields] = useState(createDefaultOverrunRewardFields);
@@ -668,15 +744,21 @@ export default function HomePage() {
   const [claimAuctionDate, setClaimAuctionDate] = useState("");
   const [isClaiming, setIsClaiming] = useState(false);
   const [claimResult, setClaimResult] = useState(null);
+  const [editingAuctionEntryKey, setEditingAuctionEntryKey] = useState("");
+  const [selectedReplacementIgn, setSelectedReplacementIgn] = useState("");
+  const [isUpdatingAuctionIgn, setIsUpdatingAuctionIgn] = useState(false);
+  const [updateAuctionIgnResult, setUpdateAuctionIgnResult] = useState(null);
   const [isCopyToastVisible, setIsCopyToastVisible] = useState(false);
 
   const isFirstLoadRef = useRef(true);
   const lastSignatureRef = useRef("");
   const mainSheetLoaderRef = useRef(createJsonpLoader());
   const auctionDataLoaderRef = useRef(createJsonpLoader());
+  const noRewardsYetLoaderRef = useRef(createJsonpLoader());
   const triggerSheetLoaderRef = useRef(createJsonpLoader());
   const membersLoaderRef = useRef(createJsonpLoader());
   const auctionNamesLoaderRef = useRef(createJsonpLoader());
+  const attendanceLoaderRef = useRef(createJsonpLoader());
   const shuffleIntervalRef = useRef<number | null>(null);
   const shuffleTimeoutRef = useRef<number | null>(null);
   const copyToastTimeoutRef = useRef<number | null>(null);
@@ -690,10 +772,11 @@ export default function HomePage() {
       memberOptions: null,
       officerNames: null,
       auctionNameSet: null,
+      memberClassByIgn: null,
     };
 
     const tryFinish = () => {
-      if (!pending.memberOptions || !pending.officerNames || !pending.auctionNameSet) {
+      if (!pending.memberOptions || !pending.officerNames || !pending.auctionNameSet || !pending.memberClassByIgn) {
         return;
       }
 
@@ -703,6 +786,7 @@ export default function HomePage() {
 
       setMemberOptions(filteredMemberOptions);
       setChangeMemberOptions(pending.memberOptions);
+      setMemberClassByIgn(pending.memberClassByIgn);
       setOfficerOptions(pending.officerNames);
       setIsFetchingMembers(false);
     };
@@ -717,6 +801,7 @@ export default function HomePage() {
         if (rawRows.length === 0) {
           pending.memberOptions = [];
           pending.officerNames = [];
+          pending.memberClassByIgn = {};
           tryFinish();
           return;
         }
@@ -726,18 +811,28 @@ export default function HomePage() {
         const isHeaderRow = String(rawRows[0][ignIndex] || "").trim().toLowerCase() === "ign";
         const dataRows = isHeaderRow ? rawRows.slice(1) : rawRows;
 
-        // Insert IGN uses only the IGN column from ROOC Members Data.
-        const badgeIndex = 2;
+        // Class is sourced from column C in ROOC Members Data.
+        const classIndex = 2;
         const nextOptions = [];
+        const nextClassByIgn = {};
         const seenIgn = new Set();
 
         for (let i = 0; i < dataRows.length; i += 1) {
           const row = dataRows[i] || [];
           const ign = String(row[ignIndex] || "").trim();
-          const badge = String(row[badgeIndex] || "").trim();
-          const normalizedBadge = badge.toLowerCase().replace(/[^a-z0-9]/g, "");
+          const memberClass = String(row[classIndex] || "").trim();
+          const normalizedBadge = memberClass.toLowerCase().replace(/[^a-z0-9]/g, "");
           const isExMember = normalizedBadge.includes("exmember");
-          if (!ign || seenIgn.has(ign.toLowerCase())) {
+          if (!ign) {
+            continue;
+          }
+
+          const ignKey = ign.toLowerCase();
+          if (!nextClassByIgn[ignKey]) {
+            nextClassByIgn[ignKey] = memberClass;
+          }
+
+          if (seenIgn.has(ignKey)) {
             continue;
           }
 
@@ -745,14 +840,15 @@ export default function HomePage() {
             continue;
           }
 
-          seenIgn.add(ign.toLowerCase());
+          seenIgn.add(ignKey);
           nextOptions.push({
             ign,
-            badge,
+            badge: memberClass,
           });
         }
 
         pending.memberOptions = nextOptions;
+        pending.memberClassByIgn = nextClassByIgn;
 
         // Per sheet contract: role rank for randomizer auth is in the 4th column.
         const roleIndex = 3;
@@ -768,6 +864,7 @@ export default function HomePage() {
       onError: () => {
         pending.memberOptions = [];
         pending.officerNames = [];
+        pending.memberClassByIgn = {};
         tryFinish();
       },
     });
@@ -849,6 +946,36 @@ export default function HomePage() {
     });
   }, []);
 
+  const loadNoRewardsYetData = useCallback(() => {
+    noRewardsYetLoaderRef.current({
+      gid: NO_REWARDS_YET_GID,
+      callbackName: "__noRewardsYetResponse",
+      onResponse: (response) => {
+        const rawRows = extractRows(response?.table);
+        if (rawRows.length === 0) {
+          setNoRewardsYetRows([]);
+          return;
+        }
+
+        const firstRow = rawRows[0] || [];
+        const looksLikeHeader = String(firstRow[0] || "").trim().toLowerCase() === "ign";
+        const rowsOnly = looksLikeHeader ? rawRows.slice(1) : rawRows;
+
+        const cleaned = rowsOnly
+          .map((row) => ({
+            ign: String(row[0] || "").trim(),
+            auctionDate: String(row[1] || "").trim(),
+          }))
+          .filter((row) => row.ign || row.auctionDate);
+
+        setNoRewardsYetRows(cleaned);
+      },
+      onError: () => {
+        setNoRewardsYetRows([]);
+      },
+    });
+  }, []);
+
   const loadTriggerTimestamp = useCallback(() => {
     triggerSheetLoaderRef.current({
       gid: TRIGGER_SHEET_GID,
@@ -884,8 +1011,24 @@ export default function HomePage() {
     });
 
     loadAuctionData();
+    loadNoRewardsYetData();
     loadTriggerTimestamp();
-  }, [handleMainSheetResponse, loadAuctionData, loadTriggerTimestamp]);
+  }, [handleMainSheetResponse, loadAuctionData, loadNoRewardsYetData, loadTriggerTimestamp]);
+
+  const fetchAttendanceGroups = useCallback(() => {
+    attendanceLoaderRef.current({
+      gid: ATTENDANCE_SHEET_GID,
+      sheetId: ATTENDANCE_SHEET_ID,
+      callbackName: "__attendanceSheetResponse",
+      onResponse: (response) => {
+        const rawRows = extractRows(response?.table);
+        setAttendanceGroups(extractAttendanceGroups(rawRows));
+      },
+      onError: () => {
+        setAttendanceGroups(createEmptyAttendanceGroups());
+      },
+    });
+  }, []);
 
   const handleOpenInsert = useCallback(() => {
     setShowInsertModal(true);
@@ -1047,6 +1190,7 @@ export default function HomePage() {
     setSelectedOfficerIGN("");
     setRandomizerGameId("");
     setSelectedGLDay("tuesday");
+    setSelectedTeamGroup("");
     setSelectedGLTier("");
     setTimerInput("00:00:05");
     setGuildLeagueResult("");
@@ -1056,7 +1200,8 @@ export default function HomePage() {
     setDisplayedColumns(createEmptyRewardColumns());
     setRewardFields(createDefaultRewardFields());
     fetchMembersData();
-  }, [fetchMembersData]);
+    fetchAttendanceGroups();
+  }, [fetchAttendanceGroups, fetchMembersData]);
 
   const stopShuffleAnimation = useCallback(() => {
     if (shuffleIntervalRef.current) {
@@ -1198,6 +1343,59 @@ export default function HomePage() {
 
   const shouldShowPreviewAnimation = selectedGLDay !== "thursday";
 
+  const selectedTeamGroupPlayers = useMemo(
+    () => attendanceGroups[selectedTeamGroup] || [],
+    [attendanceGroups, selectedTeamGroup]
+  );
+
+  const baseFeatherWinnerCount = useMemo(
+    () => Math.max(getWinnerCount("LND"), getWinnerCount("TNS")),
+    [getWinnerCount]
+  );
+
+  const leaguePrizeFeatherWinnerCount = useMemo(
+    () => (shouldShowLeaguePrizeTab ? Math.ceil(baseFeatherWinnerCount * leaguePrizeMultiplier) : 0),
+    [baseFeatherWinnerCount, leaguePrizeMultiplier, shouldShowLeaguePrizeTab]
+  );
+
+  const totalFeatherWinnerCount = useMemo(
+    () => baseFeatherWinnerCount + leaguePrizeFeatherWinnerCount,
+    [baseFeatherWinnerCount, leaguePrizeFeatherWinnerCount]
+  );
+
+  const baseCardWinnerCount = useMemo(
+    () => getWinnerCount("Card Fragment"),
+    [getWinnerCount]
+  );
+
+  const leaguePrizeCardWinnerCount = useMemo(
+    () => (shouldShowLeaguePrizeTab ? Math.ceil(baseCardWinnerCount * leaguePrizeMultiplier) : 0),
+    [baseCardWinnerCount, leaguePrizeMultiplier, shouldShowLeaguePrizeTab]
+  );
+
+  const totalCardWinnerCount = useMemo(
+    () => baseCardWinnerCount + leaguePrizeCardWinnerCount,
+    [baseCardWinnerCount, leaguePrizeCardWinnerCount]
+  );
+
+  const cardWinnerCount = useMemo(
+    () => Math.min(totalCardWinnerCount, selectedTeamGroupPlayers.length),
+    [selectedTeamGroupPlayers.length, totalCardWinnerCount]
+  );
+
+  const featherWinnerCount = useMemo(
+    () => {
+      const remainingPlayerCount = Math.max(selectedTeamGroupPlayers.length - cardWinnerCount, 0);
+      return Math.min(totalFeatherWinnerCount, remainingPlayerCount);
+    },
+    [cardWinnerCount, selectedTeamGroupPlayers.length, totalFeatherWinnerCount]
+  );
+
+  const previewColumns = useMemo(
+    () => buildGuildLeagueColumnsForGroup(selectedTeamGroupPlayers, featherWinnerCount, cardWinnerCount),
+    [cardWinnerCount, featherWinnerCount, selectedTeamGroupPlayers]
+  );
+
   const getCircularRewardNames = useCallback((rewardKey, count, offset = 0, sourceColumns = displayedColumns) => {
     const names = sourceColumns[rewardKey] || [];
     if (names.length === 0 || count <= 0) {
@@ -1241,19 +1439,23 @@ export default function HomePage() {
   }), [getCircularRewardNames, getWinnerCount, leaguePrizeMultiplier]);
 
   const featherGuildLeagueWinnerCount = useMemo(
-    () => Math.max(getWinnerCount("LND"), getWinnerCount("TNS")),
-    [getWinnerCount]
+    () => (selectedTeamGroup ? Math.min(baseFeatherWinnerCount, featherWinnerCount) : Math.max(getWinnerCount("LND"), getWinnerCount("TNS"))),
+    [baseFeatherWinnerCount, featherWinnerCount, getWinnerCount, selectedTeamGroup]
   );
 
   const featherLeaguePrizeWinnerCount = useMemo(() => {
     if (!shouldShowLeaguePrizeTab) {
       return 0;
     }
+    if (selectedTeamGroup) {
+      return Math.max(featherWinnerCount - featherGuildLeagueWinnerCount, 0);
+    }
+
     return Math.max(
       Math.ceil(getWinnerCount("LND") * leaguePrizeMultiplier),
       Math.ceil(getWinnerCount("TNS") * leaguePrizeMultiplier)
     );
-  }, [getWinnerCount, leaguePrizeMultiplier, shouldShowLeaguePrizeTab]);
+  }, [featherGuildLeagueWinnerCount, featherWinnerCount, getWinnerCount, leaguePrizeMultiplier, selectedTeamGroup, shouldShowLeaguePrizeTab]);
 
   const featherGuildLeaguePreview = useMemo(
     () => getCircularFeatherNames(featherGuildLeagueWinnerCount, 0),
@@ -1266,19 +1468,24 @@ export default function HomePage() {
   );
 
   const displayedWinnerCounts = useMemo(() => {
-    const baseLND = getWinnerCount("LND");
-    const baseTNS = getWinnerCount("TNS");
-    const baseCard = getWinnerCount("Card Fragment");
-    const bonusLND = shouldShowLeaguePrizeTab ? Math.ceil(baseLND * leaguePrizeMultiplier) : 0;
-    const bonusTNS = shouldShowLeaguePrizeTab ? Math.ceil(baseTNS * leaguePrizeMultiplier) : 0;
-    const bonusCard = shouldShowLeaguePrizeTab ? Math.ceil(baseCard * leaguePrizeMultiplier) : 0;
+    const baseCard = selectedTeamGroup ? cardWinnerCount : getWinnerCount("Card Fragment");
+    const baseFeather = selectedTeamGroup ? featherWinnerCount : Math.max(getWinnerCount("LND"), getWinnerCount("TNS"));
 
     return {
-      LND: baseLND + bonusLND,
-      TNS: baseTNS + bonusTNS,
-      "Card Fragment": baseCard + bonusCard,
+      LND: baseFeather,
+      TNS: baseFeather,
+      "Card Fragment": baseCard,
     };
-  }, [getWinnerCount, leaguePrizeMultiplier, shouldShowLeaguePrizeTab]);
+  }, [cardWinnerCount, featherWinnerCount, getWinnerCount, selectedTeamGroup]);
+
+  useEffect(() => {
+    if (!showRandomizerModal) {
+      return;
+    }
+
+    setRandomizedColumns(previewColumns);
+    setDisplayedColumns(previewColumns);
+  }, [previewColumns, showRandomizerModal]);
 
   const handleRandomize = useCallback(() => {
     if (!selectedOfficerIGN || !randomizerGameId || isRandomizing) {
@@ -1298,6 +1505,7 @@ export default function HomePage() {
       action: "randomize",
       triggerIgn: selectedOfficerIGN,
       gameId: randomizerGameId,
+      teamGroup: selectedTeamGroup || "",
       day: selectedGLDay,
       guildLeagueResult,
       pointDifference: guildLeagueResult === "lost" ? String(parsedPointDifference) : "",
@@ -1360,6 +1568,7 @@ export default function HomePage() {
     rewardFields,
     runShuffleAnimation,
     selectedGLDay,
+    selectedTeamGroup || "",
     selectedOfficerIGN,
     isRandomizing,
     shouldShowLeaguePrizeTab,
@@ -1387,6 +1596,7 @@ export default function HomePage() {
     setShowOverrunModal(true);
     setOverrunOfficerIGN("");
     setOverrunGameId("");
+    setSelectedOverrunTeamGroup("");
     setSelectedOverrunGroup("");
     setSelectedOverrunRank("");
     setOverrunRewardFields(createDefaultOverrunRewardFields());
@@ -1635,7 +1845,6 @@ export default function HomePage() {
     () => orderedAuctionDates.some((date) => isThursdayFromDateString(date)),
     [orderedAuctionDates]
   );
-  const hasAuctionDataRecords = auctionDataRows.length > 0;
   const hasAuctionData = orderedAuctionDates.length > 0;
 
   const pendingRouletteByReward = useMemo(() => {
@@ -1709,9 +1918,151 @@ export default function HomePage() {
   }, [pendingRouletteByReward]);
 
   const pendingRouletteTotal = useMemo(
-    () => pendingFeatherPlayers.length + pendingRouletteByReward["Card Fragment"].length,
-    [pendingFeatherPlayers, pendingRouletteByReward]
+    () => noRewardsYetRows.length,
+    [noRewardsYetRows.length]
   );
+
+  const noRewardsYetIgnPriority = useMemo(() => {
+    const prioritized = [];
+    const seen = new Set();
+
+    for (let i = 0; i < noRewardsYetRows.length; i += 1) {
+      const ign = String((noRewardsYetRows[i] || {}).ign || "").trim();
+      if (!ign) {
+        continue;
+      }
+      const key = ign.toLowerCase();
+      if (seen.has(key)) {
+        continue;
+      }
+      seen.add(key);
+      prioritized.push(ign);
+    }
+
+    return prioritized;
+  }, [noRewardsYetRows]);
+
+  const noRewardsYetIgnPrioritySet = useMemo(
+    () => new Set(noRewardsYetIgnPriority.map((ign) => ign.toLowerCase())),
+    [noRewardsYetIgnPriority]
+  );
+
+  const availableGroupIgnOptions = useMemo(() => {
+    const groupPool = uniqueNonEmptyStrings([
+      ...(attendanceGroups.groupA || []),
+      ...(attendanceGroups.groupB || []),
+      ...(attendanceGroups.groupC || []),
+    ]);
+
+    const usedInLeague = new Set();
+    for (let i = 0; i < auctionDataRows.length; i += 1) {
+      const row = auctionDataRows[i] || [];
+      const ign = String(row[0] || "").trim();
+      if (!ign) {
+        continue;
+      }
+
+      const hasTabShape = String(row[5] || "").trim().length > 0;
+      const tab = String((hasTabShape ? row[2] : "Guild League") || "").trim();
+      const normalizedTab = normalizeAuctionTab(tab);
+      if (normalizedTab !== "Guild League" && normalizedTab !== "League Prize") {
+        continue;
+      }
+
+      usedInLeague.add(ign.toLowerCase());
+    }
+
+    const available = groupPool
+      .filter((ign) => !usedInLeague.has(ign.toLowerCase()))
+      .map((ign) => ({
+        ign,
+        className: String(memberClassByIgn[ign.toLowerCase()] || "-").trim() || "-",
+      }));
+    const priority = [];
+    const nonPriority = [];
+    for (let i = 0; i < available.length; i += 1) {
+      const ign = available[i];
+      if (noRewardsYetIgnPrioritySet.has(ign.ign.toLowerCase())) {
+        priority.push(ign);
+      } else {
+        nonPriority.push(ign);
+      }
+    }
+
+    priority.sort((left, right) => compareValues(left.ign, right.ign));
+    nonPriority.sort((left, right) => compareValues(left.ign, right.ign));
+    return [...priority, ...nonPriority];
+  }, [attendanceGroups, auctionDataRows, memberClassByIgn, noRewardsYetIgnPrioritySet]);
+
+  const handleStartEditAuctionIgn = useCallback((entryKey, currentIgn) => {
+    if (isUpdatingAuctionIgn) {
+      return;
+    }
+
+    setEditingAuctionEntryKey(entryKey);
+    setSelectedReplacementIgn("");
+    setUpdateAuctionIgnResult(null);
+  }, [isUpdatingAuctionIgn]);
+
+  const handleCancelEditAuctionIgn = useCallback(() => {
+    if (isUpdatingAuctionIgn) {
+      return;
+    }
+
+    setEditingAuctionEntryKey("");
+    setSelectedReplacementIgn("");
+    setUpdateAuctionIgnResult(null);
+  }, [isUpdatingAuctionIgn]);
+
+  const handleSubmitAuctionIgnUpdate = useCallback((payload) => {
+    const currentIgn = String(payload?.currentIgn || "").trim();
+    const newIgn = String(selectedReplacementIgn || "").trim();
+    if (!currentIgn || !newIgn || isUpdatingAuctionIgn) {
+      return;
+    }
+
+    if (!APPS_SCRIPT_URL) {
+      setUpdateAuctionIgnResult({ type: "error", message: "APPS_SCRIPT_URL is not set in page.js." });
+      return;
+    }
+
+    setIsUpdatingAuctionIgn(true);
+    setUpdateAuctionIgnResult(null);
+
+    const params = new URLSearchParams({
+      action: "updateAuctionIgn",
+      auctionDate: String(payload?.auctionDate || "").trim(),
+      tabName: String(payload?.tabName || "").trim(),
+      rewardType: String(payload?.rewardType || "").trim(),
+      currentIgn,
+      newIgn,
+      pages: String(payload?.pages || "").trim(),
+    });
+
+    fetch(`${APPS_SCRIPT_URL}?${params.toString()}`, { redirect: "follow" })
+      .then((res) => {
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status}`);
+        }
+        return res.json();
+      })
+      .then((data) => {
+        setIsUpdatingAuctionIgn(false);
+        if (!data.success) {
+          setUpdateAuctionIgnResult({ type: "error", message: data.error || "IGN update failed." });
+          return;
+        }
+
+        setUpdateAuctionIgnResult({ type: "success", message: "IGN updated." });
+        setEditingAuctionEntryKey("");
+        setSelectedReplacementIgn("");
+        loadSheet();
+      })
+      .catch((error) => {
+        setIsUpdatingAuctionIgn(false);
+        setUpdateAuctionIgnResult({ type: "error", message: `Request failed: ${error.message}` });
+      });
+  }, [isUpdatingAuctionIgn, loadSheet, selectedReplacementIgn]);
 
   const overrunRankOptions = useMemo(() => {
     if (selectedOverrunGroup === "advanced") {
@@ -1821,7 +2172,7 @@ export default function HomePage() {
   }, [overrunSucceedingCardRemaining]);
 
   const handleGenerateOverrunRewards = useCallback(() => {
-    if (!overrunOfficerIGN || !overrunGameId || !selectedOverrunGroup || !selectedOverrunRank || isGeneratingOverrun) {
+    if (!overrunOfficerIGN || !overrunGameId || !selectedOverrunTeamGroup || !selectedOverrunGroup || !selectedOverrunRank || isGeneratingOverrun) {
       return;
     }
 
@@ -1837,6 +2188,7 @@ export default function HomePage() {
       action: "generateOverrunRewards",
       triggerIgn: overrunOfficerIGN,
       gameId: overrunGameId,
+      teamGroup: selectedOverrunTeamGroup,
       groupRanking: selectedOverrunGroup,
       guildRanking: selectedOverrunRank,
       perPlayerLND: String(parseNonNegativeInteger((overrunRewardFields.LND || {}).perPlayer)),
@@ -1885,6 +2237,7 @@ export default function HomePage() {
     overrunGameId,
     overrunOfficerIGN,
     overrunRewardFields,
+    selectedOverrunTeamGroup,
     selectedOfficerCardCount,
     selectedOfficerCardRecipients,
     selectedOverrunGroup,
@@ -1903,6 +2256,10 @@ export default function HomePage() {
   useEffect(() => {
     loadSheet();
   }, [loadSheet]);
+
+  useEffect(() => {
+    fetchAttendanceGroups();
+  }, [fetchAttendanceGroups]);
 
   useEffect(() => {
     if (showRandomizerModal && hasTuesdayAuctionDate && selectedGLDay === "tuesday") {
@@ -2107,7 +2464,7 @@ export default function HomePage() {
       )}
 
       {showRandomizerModal && (
-        <div className="modal-overlay" onClick={handleCloseRandomizer}>
+        <div className="modal-overlay">
           <div className="modal-card modal-card--randomizer" onClick={(event: ReactMouseEvent<HTMLDivElement>) => event.stopPropagation()}>
             <div className="modal-header">
               <h2 className="modal-title">Generate Guild League Rewards</h2>
@@ -2174,7 +2531,20 @@ export default function HomePage() {
                 </div>
               </div>
 
-              <div className="randomizer-top-row randomizer-top-row--three">
+              <div className="randomizer-top-row">
+                <div className="modal-field">
+                  <label className="modal-label">Team Group</label>
+                  <SelectField
+                    options={TEAM_GROUP_OPTIONS}
+                    value={selectedTeamGroup}
+                    onChange={setSelectedTeamGroup}
+                    placeholder="Select group…"
+                    searchPlaceholder="Search team group…"
+                    toLabel={(option) => option.label}
+                    toValue={(option) => option.value}
+                  />
+                </div>
+
                 <div className="modal-field">
                   <label className="modal-label" htmlFor="glTierSelect">Guild Tier</label>
                   <select
@@ -2278,46 +2648,6 @@ export default function HomePage() {
                 </div>
               </div>
 
-              {shouldShowPreviewAnimation && (
-                <>
-                  <h3 className="modal-section-title">Guild League Tab</h3>
-                  <div className="reward-fields-grid">
-                    <div className="reward-fields-card">
-                      <h3>Feather</h3>
-                      <ol className="reward-preview-list">
-                        {featherGuildLeaguePreview.length === 0 ? <li>-</li> : featherGuildLeaguePreview.map((name, index) => <li key={`gl-feather-${name}-${index}`}>{name}</li>)}
-                      </ol>
-                    </div>
-                    <div className="reward-fields-card">
-                      <h3>Card Fragment</h3>
-                      <ol className="reward-preview-list">
-                        {guildLeaguePreview["Card Fragment"].length === 0 ? <li>-</li> : guildLeaguePreview["Card Fragment"].map((name, index) => <li key={`gl-card-${name}-${index}`}>{name}</li>)}
-                      </ol>
-                    </div>
-                  </div>
-
-                  {shouldShowLeaguePrizeTab && (
-                    <>
-                      <h3 className="modal-section-title">League Prize Tab</h3>
-                      <div className="reward-fields-grid">
-                        <div className="reward-fields-card">
-                          <h3>Feather</h3>
-                          <ol className="reward-preview-list">
-                            {featherLeaguePrizePreview.length === 0 ? <li>-</li> : featherLeaguePrizePreview.map((name, index) => <li key={`lp-feather-${name}-${index}`}>{name}</li>)}
-                          </ol>
-                        </div>
-                        <div className="reward-fields-card">
-                          <h3>Card Fragment</h3>
-                          <ol className="reward-preview-list">
-                            {leaguePrizePreview["Card Fragment"].length === 0 ? <li>-</li> : leaguePrizePreview["Card Fragment"].map((name, index) => <li key={`lp-card-${name}-${index}`}>{name}</li>)}
-                          </ol>
-                        </div>
-                      </div>
-                    </>
-                  )}
-                </>
-              )}
-
             </div>
 
             <div className="modal-footer modal-footer--between">
@@ -2336,7 +2666,7 @@ export default function HomePage() {
                   type="button"
                   className="btn-randomize"
                   onClick={handleRandomize}
-                  disabled={!selectedOfficerIGN || !randomizerGameId || !selectedGLTier || isRandomizing}
+                  disabled={!selectedOfficerIGN || !randomizerGameId || !selectedTeamGroup || !selectedGLTier || isRandomizing}
                 >
                   {isRandomizing ? "Generating..." : "Generate Guild League Rewards"}
                 </button>
@@ -2484,7 +2814,7 @@ export default function HomePage() {
       )}
 
       {showOverrunModal && (
-        <div className="modal-overlay" onClick={handleCloseOverrunModal}>
+        <div className="modal-overlay">
           <div className="modal-card" onClick={(event: ReactMouseEvent<HTMLDivElement>) => event.stopPropagation()}>
             <div className="modal-header">
               <h2 className="modal-title">Generate Overrun Rewards</h2>
@@ -2522,6 +2852,22 @@ export default function HomePage() {
                     placeholder="Game ID"
                   />
                 </div>
+              </div>
+
+              <div className="randomizer-top-row randomizer-top-row--two">
+                <div className="modal-field">
+                  <label className="modal-label">Team Group</label>
+                  <SelectField
+                    options={TEAM_GROUP_OPTIONS}
+                    value={selectedOverrunTeamGroup}
+                    onChange={setSelectedOverrunTeamGroup}
+                    placeholder="Select team group…"
+                    searchPlaceholder="Search team group…"
+                    toLabel={(option) => option.label}
+                    toValue={(option) => option.value}
+                  />
+                </div>
+                <div />
               </div>
 
               <div className="overrun-rank-row">
@@ -2677,7 +3023,7 @@ export default function HomePage() {
                 type="button"
                 className="btn-overrun"
                 onClick={handleGenerateOverrunRewards}
-                disabled={!overrunOfficerIGN || !overrunGameId || !selectedOverrunGroup || !selectedOverrunRank || isGeneratingOverrun}
+                disabled={!overrunOfficerIGN || !overrunGameId || !selectedOverrunTeamGroup || !selectedOverrunGroup || !selectedOverrunRank || isGeneratingOverrun}
               >
                 {isGeneratingOverrun ? "Generating..." : "Generate"}
               </button>
@@ -2713,17 +3059,10 @@ Guild members can submit their IGN for specific auction rewards, and the system 
       <section className="panel">
         <div className="controls">
           <div className="button-row">
-            {!hasAuctionDataRecords && (
-              <>
-                <button type="button" className="btn-change" onClick={handleOpenChange}>
-                  Change IGN/Job
-                </button>
-                <button type="button" className="btn-insert" onClick={handleOpenInsert}>
-                  Insert IGN
-                </button>
-              </>
-            )}
-            {!hasThursdayAuctionDate && (
+            <button type="button" className="btn-change" onClick={handleOpenChange}>
+              Change IGN/Job
+            </button>
+            {!(hasTuesdayAuctionDate && hasThursdayAuctionDate) && (
               <button type="button" className="btn-randomize" onClick={handleOpenRandomizer}>
                 Generate Guild League Rewards
               </button>
@@ -2802,18 +3141,54 @@ Guild members can submit their IGN for specific auction rewards, and the system 
                                             const lndUnclaimed = !entry.lndPages || ["unclaimed","unclaim"].includes(String(entry.lndStatus || "").toLowerCase());
                                             const tnsUnclaimed = !entry.tnsPages || ["unclaimed","unclaim"].includes(String(entry.tnsStatus || "").toLowerCase());
                                             const allUnclaimed = lndUnclaimed && tnsUnclaimed;
+                                            const entryKey = `ov-feather-${dayLabel}-${date}-${entry.ign}-${entry.lndPages || "-"}-${entry.tnsPages || "-"}-${itemIndex}`;
+                                            const isEditing = editingAuctionEntryKey === entryKey;
                                             return (
                                               <li key={`overrun-feather-${entry.ign}-${itemIndex}`}>
-                                                <span className="table-cell-value">{itemIndex + 1}. {entry.ign} {!allUnclaimed && <span className="reward-claimed" title="Claimed" aria-label="Claimed">🏆</span>}</span>
+                                                <span className="table-cell-value">{itemIndex + 1}. {entry.ign} {!allUnclaimed && <span className="reward-claimed" title="Claimed" aria-label="Claimed">🏆</span>} <button type="button" className="ign-change-btn" title="Change IGN" aria-label="Change IGN" onClick={() => handleStartEditAuctionIgn(entryKey, entry.ign)} disabled={isUpdatingAuctionIgn}>✎</button></span>
                                                 {entry.lndPages && <span className="reward-pages" style={lndUnclaimed ? undefined : { textDecoration: "line-through" }}>LND: {entry.lndPages}</span>}
                                                 {entry.tnsPages && <span className="reward-pages" style={tnsUnclaimed ? undefined : { textDecoration: "line-through" }}>TNS: {entry.tnsPages}</span>}
+                                                {isEditing && (
+                                                  <div className="ign-change-row">
+                                                    <SelectField
+                                                      options={availableGroupIgnOptions}
+                                                      value={selectedReplacementIgn}
+                                                      onChange={setSelectedReplacementIgn}
+                                                      placeholder="Select replacement IGN…"
+                                                      searchPlaceholder="Search IGN…"
+                                                      toLabel={(option) => option.ign}
+                                                      toValue={(option) => option.ign}
+                                                      toBadge={(option) => option.className}
+                                                    />
+                                                    <button type="button" className="table-title-btn table-title-btn--copy" onClick={() => handleSubmitAuctionIgnUpdate({ auctionDate: date, tabName: "Emperium Overrun", rewardType: "feather", currentIgn: entry.ign, pages: "" })} disabled={!selectedReplacementIgn || isUpdatingAuctionIgn}>Apply</button>
+                                                    <button type="button" className="table-title-btn" onClick={handleCancelEditAuctionIgn} disabled={isUpdatingAuctionIgn}>Cancel</button>
+                                                  </div>
+                                                )}
                                               </li>
                                             );
                                           }
+                                          const cardEntryKey = `ov-card-${dayLabel}-${date}-${entry.ign}-${entry.pages || "-"}-${itemIndex}`;
+                                          const isCardEditing = editingAuctionEntryKey === cardEntryKey;
                                           return (
                                             <li key={`overrun-card-${entry.ign}-${itemIndex}`}>
-                                              <span className="table-cell-value">{itemIndex + 1}. {entry.ign} {!isUnclaimed && <span className="reward-claimed" title="Claimed" aria-label="Claimed">🏆</span>}</span>
+                                              <span className="table-cell-value">{itemIndex + 1}. {entry.ign} {!isUnclaimed && <span className="reward-claimed" title="Claimed" aria-label="Claimed">🏆</span>} <button type="button" className="ign-change-btn" title="Change IGN" aria-label="Change IGN" onClick={() => handleStartEditAuctionIgn(cardEntryKey, entry.ign)} disabled={isUpdatingAuctionIgn}>✎</button></span>
                                               <span className="reward-pages" style={isUnclaimed ? undefined : { textDecoration: "line-through" }}>{entry.pages}</span>
+                                              {isCardEditing && (
+                                                <div className="ign-change-row">
+                                                  <SelectField
+                                                    options={availableGroupIgnOptions}
+                                                    value={selectedReplacementIgn}
+                                                    onChange={setSelectedReplacementIgn}
+                                                    placeholder="Select replacement IGN…"
+                                                    searchPlaceholder="Search IGN…"
+                                                    toLabel={(option) => option.ign}
+                                                    toValue={(option) => option.ign}
+                                                    toBadge={(option) => option.className}
+                                                  />
+                                                  <button type="button" className="table-title-btn table-title-btn--copy" onClick={() => handleSubmitAuctionIgnUpdate({ auctionDate: date, tabName: "Emperium Overrun", rewardType: "card", currentIgn: entry.ign, pages: entry.pages || "" })} disabled={!selectedReplacementIgn || isUpdatingAuctionIgn}>Apply</button>
+                                                  <button type="button" className="table-title-btn" onClick={handleCancelEditAuctionIgn} disabled={isUpdatingAuctionIgn}>Cancel</button>
+                                                </div>
+                                              )}
                                             </li>
                                           );
                                         })}
@@ -2855,18 +3230,54 @@ Guild members can submit their IGN for specific auction rewards, and the system 
                                             const lndUnclaimed = !entry.lndPages || ["unclaimed","unclaim"].includes(String(entry.lndStatus || "").toLowerCase());
                                             const tnsUnclaimed = !entry.tnsPages || ["unclaimed","unclaim"].includes(String(entry.tnsStatus || "").toLowerCase());
                                             const allUnclaimed = lndUnclaimed && tnsUnclaimed;
+                                            const entryKey = `gl-feather-${dayLabel}-${date}-${entry.ign}-${entry.lndPages || "-"}-${entry.tnsPages || "-"}-${itemIndex}`;
+                                            const isEditing = editingAuctionEntryKey === entryKey;
                                             return (
                                               <li key={`gl-feather-${entry.ign}-${itemIndex}`}>
-                                                <span className="table-cell-value">{itemIndex + 1}. {entry.ign} {!allUnclaimed && <span className="reward-claimed" title="Claimed" aria-label="Claimed">🏆</span>}</span>
+                                                <span className="table-cell-value">{itemIndex + 1}. {entry.ign} {!allUnclaimed && <span className="reward-claimed" title="Claimed" aria-label="Claimed">🏆</span>} <button type="button" className="ign-change-btn" title="Change IGN" aria-label="Change IGN" onClick={() => handleStartEditAuctionIgn(entryKey, entry.ign)} disabled={isUpdatingAuctionIgn}>✎</button></span>
                                                 {entry.lndPages && <span className="reward-pages" style={lndUnclaimed ? undefined : { textDecoration: "line-through" }}>LND: {entry.lndPages}</span>}
                                                 {entry.tnsPages && <span className="reward-pages" style={tnsUnclaimed ? undefined : { textDecoration: "line-through" }}>TNS: {entry.tnsPages}</span>}
+                                                {isEditing && (
+                                                  <div className="ign-change-row">
+                                                    <SelectField
+                                                      options={availableGroupIgnOptions}
+                                                      value={selectedReplacementIgn}
+                                                      onChange={setSelectedReplacementIgn}
+                                                      placeholder="Select replacement IGN…"
+                                                      searchPlaceholder="Search IGN…"
+                                                      toLabel={(option) => option.ign}
+                                                      toValue={(option) => option.ign}
+                                                      toBadge={(option) => option.className}
+                                                    />
+                                                    <button type="button" className="table-title-btn table-title-btn--copy" onClick={() => handleSubmitAuctionIgnUpdate({ auctionDate: date, tabName: "Guild League", rewardType: "feather", currentIgn: entry.ign, pages: "" })} disabled={!selectedReplacementIgn || isUpdatingAuctionIgn}>Apply</button>
+                                                    <button type="button" className="table-title-btn" onClick={handleCancelEditAuctionIgn} disabled={isUpdatingAuctionIgn}>Cancel</button>
+                                                  </div>
+                                                )}
                                               </li>
                                             );
                                           }
+                                          const cardEntryKey = `gl-card-${dayLabel}-${date}-${entry.ign}-${entry.pages || "-"}-${itemIndex}`;
+                                          const isCardEditing = editingAuctionEntryKey === cardEntryKey;
                                           return (
                                             <li key={`gl-card-${entry.ign}-${itemIndex}`}>
-                                              <span className="table-cell-value">{itemIndex + 1}. {entry.ign} {!isUnclaimed && <span className="reward-claimed" title="Claimed" aria-label="Claimed">🏆</span>}</span>
+                                              <span className="table-cell-value">{itemIndex + 1}. {entry.ign} {!isUnclaimed && <span className="reward-claimed" title="Claimed" aria-label="Claimed">🏆</span>} <button type="button" className="ign-change-btn" title="Change IGN" aria-label="Change IGN" onClick={() => handleStartEditAuctionIgn(cardEntryKey, entry.ign)} disabled={isUpdatingAuctionIgn}>✎</button></span>
                                               <span className="reward-pages" style={isUnclaimed ? undefined : { textDecoration: "line-through" }}>{entry.pages}</span>
+                                              {isCardEditing && (
+                                                <div className="ign-change-row">
+                                                  <SelectField
+                                                    options={availableGroupIgnOptions}
+                                                    value={selectedReplacementIgn}
+                                                    onChange={setSelectedReplacementIgn}
+                                                    placeholder="Select replacement IGN…"
+                                                    searchPlaceholder="Search IGN…"
+                                                    toLabel={(option) => option.ign}
+                                                    toValue={(option) => option.ign}
+                                                    toBadge={(option) => option.className}
+                                                  />
+                                                  <button type="button" className="table-title-btn table-title-btn--copy" onClick={() => handleSubmitAuctionIgnUpdate({ auctionDate: date, tabName: "Guild League", rewardType: "card", currentIgn: entry.ign, pages: entry.pages || "" })} disabled={!selectedReplacementIgn || isUpdatingAuctionIgn}>Apply</button>
+                                                  <button type="button" className="table-title-btn" onClick={handleCancelEditAuctionIgn} disabled={isUpdatingAuctionIgn}>Cancel</button>
+                                                </div>
+                                              )}
                                             </li>
                                           );
                                         })}
@@ -2906,18 +3317,54 @@ Guild members can submit their IGN for specific auction rewards, and the system 
                                             const lndUnclaimed = !entry.lndPages || ["unclaimed","unclaim"].includes(String(entry.lndStatus || "").toLowerCase());
                                             const tnsUnclaimed = !entry.tnsPages || ["unclaimed","unclaim"].includes(String(entry.tnsStatus || "").toLowerCase());
                                             const allUnclaimed = lndUnclaimed && tnsUnclaimed;
+                                            const entryKey = `lp-feather-${dayLabel}-${date}-${entry.ign}-${entry.lndPages || "-"}-${entry.tnsPages || "-"}-${itemIndex}`;
+                                            const isEditing = editingAuctionEntryKey === entryKey;
                                             return (
                                               <li key={`lp-feather-${entry.ign}-${itemIndex}`}>
-                                                <span className="table-cell-value">{itemIndex + 1}. {entry.ign} {!allUnclaimed && <span className="reward-claimed" title="Claimed" aria-label="Claimed">🏆</span>}</span>
+                                                <span className="table-cell-value">{itemIndex + 1}. {entry.ign} {!allUnclaimed && <span className="reward-claimed" title="Claimed" aria-label="Claimed">🏆</span>} <button type="button" className="ign-change-btn" title="Change IGN" aria-label="Change IGN" onClick={() => handleStartEditAuctionIgn(entryKey, entry.ign)} disabled={isUpdatingAuctionIgn}>✎</button></span>
                                                 {entry.lndPages && <span className="reward-pages" style={lndUnclaimed ? undefined : { textDecoration: "line-through" }}>LND: {entry.lndPages}</span>}
                                                 {entry.tnsPages && <span className="reward-pages" style={tnsUnclaimed ? undefined : { textDecoration: "line-through" }}>TNS: {entry.tnsPages}</span>}
+                                                {isEditing && (
+                                                  <div className="ign-change-row">
+                                                    <SelectField
+                                                      options={availableGroupIgnOptions}
+                                                      value={selectedReplacementIgn}
+                                                      onChange={setSelectedReplacementIgn}
+                                                      placeholder="Select replacement IGN…"
+                                                      searchPlaceholder="Search IGN…"
+                                                      toLabel={(option) => option.ign}
+                                                      toValue={(option) => option.ign}
+                                                      toBadge={(option) => option.className}
+                                                    />
+                                                    <button type="button" className="table-title-btn table-title-btn--copy" onClick={() => handleSubmitAuctionIgnUpdate({ auctionDate: date, tabName: "League Prize", rewardType: "feather", currentIgn: entry.ign, pages: "" })} disabled={!selectedReplacementIgn || isUpdatingAuctionIgn}>Apply</button>
+                                                    <button type="button" className="table-title-btn" onClick={handleCancelEditAuctionIgn} disabled={isUpdatingAuctionIgn}>Cancel</button>
+                                                  </div>
+                                                )}
                                               </li>
                                             );
                                           }
+                                          const cardEntryKey = `lp-card-${dayLabel}-${date}-${entry.ign}-${entry.pages || "-"}-${itemIndex}`;
+                                          const isCardEditing = editingAuctionEntryKey === cardEntryKey;
                                           return (
                                             <li key={`lp-card-${entry.ign}-${itemIndex}`}>
-                                              <span className="table-cell-value">{itemIndex + 1}. {entry.ign} {!isUnclaimed && <span className="reward-claimed" title="Claimed" aria-label="Claimed">🏆</span>}</span>
+                                              <span className="table-cell-value">{itemIndex + 1}. {entry.ign} {!isUnclaimed && <span className="reward-claimed" title="Claimed" aria-label="Claimed">🏆</span>} <button type="button" className="ign-change-btn" title="Change IGN" aria-label="Change IGN" onClick={() => handleStartEditAuctionIgn(cardEntryKey, entry.ign)} disabled={isUpdatingAuctionIgn}>✎</button></span>
                                               <span className="reward-pages" style={isUnclaimed ? undefined : { textDecoration: "line-through" }}>{entry.pages}</span>
+                                              {isCardEditing && (
+                                                <div className="ign-change-row">
+                                                  <SelectField
+                                                    options={availableGroupIgnOptions}
+                                                    value={selectedReplacementIgn}
+                                                    onChange={setSelectedReplacementIgn}
+                                                    placeholder="Select replacement IGN…"
+                                                    searchPlaceholder="Search IGN…"
+                                                    toLabel={(option) => option.ign}
+                                                    toValue={(option) => option.ign}
+                                                    toBadge={(option) => option.className}
+                                                  />
+                                                  <button type="button" className="table-title-btn table-title-btn--copy" onClick={() => handleSubmitAuctionIgnUpdate({ auctionDate: date, tabName: "League Prize", rewardType: "card", currentIgn: entry.ign, pages: entry.pages || "" })} disabled={!selectedReplacementIgn || isUpdatingAuctionIgn}>Apply</button>
+                                                  <button type="button" className="table-title-btn" onClick={handleCancelEditAuctionIgn} disabled={isUpdatingAuctionIgn}>Cancel</button>
+                                                </div>
+                                              )}
                                             </li>
                                           );
                                         })}
@@ -2936,26 +3383,29 @@ Guild members can submit their IGN for specific auction rewards, and the system 
               })}
             </div>
 
+            {updateAuctionIgnResult && (
+              <div className={`modal-result modal-result--${updateAuctionIgnResult.type}`}>
+                {updateAuctionIgnResult.message}
+              </div>
+            )}
+
             <div className="pending-reward-shell">
               <div className="pending-reward-title">Players Not Yet in Auction Data [{pendingRouletteTotal}]</div>
               <div className="pending-reward-grid">
-                {[
-                  { label: "Feather", entries: pendingFeatherPlayers, key: "feather" },
-                  { label: "Card Fragment", entries: pendingRouletteByReward["Card Fragment"] || [], key: "card-fragment" },
-                ].map(({ label, entries, key }) => (
-                  <div className="pending-reward-card" key={`pending-${key}`}>
-                    <h3>{label}</h3>
-                    {entries.length === 0 ? (
-                      <p className="pending-reward-empty">-</p>
-                    ) : (
-                      <ol>
-                        {entries.map((ign, index) => (
-                          <li key={`${key}-${ign}-${index}`}>{ign}</li>
-                        ))}
-                      </ol>
-                    )}
-                  </div>
-                ))}
+                <div className="pending-reward-card" key="pending-no-reward-yet">
+                  <h3>No Rewards Yet</h3>
+                  {noRewardsYetRows.length === 0 ? (
+                    <p className="pending-reward-empty">-</p>
+                  ) : (
+                    <ol>
+                      {noRewardsYetRows.map((entry, index) => (
+                        <li key={`no-reward-yet-${entry.ign}-${entry.auctionDate}-${index}`}>
+                          {entry.ign || "-"} {entry.auctionDate ? `- ${entry.auctionDate}` : ""}
+                        </li>
+                      ))}
+                    </ol>
+                  )}
+                </div>
               </div>
             </div>
           </>
